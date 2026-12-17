@@ -7,6 +7,7 @@ import { classify, type MediaKind } from "@/lib/media-types";
 import { prepareForUpload } from "./compress";
 import { isAbortError } from "./compress/errors";
 import { uploadToBucket, type StoredObject } from "./upload";
+import { useBusyGuards } from "./use-busy-guards";
 
 export type UploadStatus = "rejected" | "preparing" | "compressing" | "uploading" | "done" | "error" | "canceled";
 
@@ -144,33 +145,7 @@ export function useUploadQueue(onUploaded: (event: UploadedEvent) => void) {
 
   const busy = items.some(isActive);
 
-  // Leaving mid-upload would silently lose the file.
-  useEffect(() => {
-    if (!busy) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [busy]);
-
-  // Long compressions on phones die if the screen locks; keep it awake while working.
-  useEffect(() => {
-    if (!busy || !("wakeLock" in navigator)) return;
-    let lock: WakeLockSentinel | null = null;
-    let released = false;
-    const acquire = () =>
-      navigator.wakeLock.request("screen").then(
-        (sentinel) => (released ? void sentinel.release() : (lock = sentinel)),
-        () => {},
-      );
-    const onVisible = () => document.visibilityState === "visible" && void acquire();
-    void acquire();
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      released = true;
-      document.removeEventListener("visibilitychange", onVisible);
-      void lock?.release();
-    };
-  }, [busy]);
+  useBusyGuards(busy);
 
   return { items, add, cancel, retry, dismiss, clearFinished, busy };
 }

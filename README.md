@@ -5,8 +5,9 @@ A single-page Next.js app for dropping photos and videos into a Supabase Storage
 - **Upload** from a phone's camera roll or camera, from the file picker, by dragging files (or whole folders) anywhere onto the page, or by pasting.
 - **Images and videos only**: the whitelist is in [`src/lib/media-types.ts`](src/lib/media-types.ts). It covers JPEG, PNG, GIF, WebP, AVIF, HEIC/HEIF, TIFF, JPEG XL, JPEG 2000 and camera RAW, plus MP4, MOV, WebM, MKV, AVI, WMV, FLV, MPEG, MPEG-TS, 3GP and more.
 - **Files over 50 MB are compressed in the browser** to just under 49.9 MB, as lightly as possible (details below).
-- **File tree** of everything in the bucket: a sidebar on desktop, a dropdown on mobile. Each entry has a copy button and a view button. Copy puts `[⠀](url)` on the clipboard; the link text is U+2800 BRAILLE PATTERN BLANK. View opens the image or video in a popover.
+- **File tree** of everything in the bucket: a sidebar on desktop, a dropdown on mobile. Each entry has copy, view, edit (videos only) and delete buttons. Copy puts `[⠀](url)` on the clipboard; the link text is U+2800 BRAILLE PATTERN BLANK. View opens the image or video in a popover. Delete removes the file from the bucket right away, with no confirmation.
 - When an upload finishes, its link is copied in the same format automatically. If several files went up together, all of their links are copied, one per line.
+- **Video editor** (the scissors button): trim either end, cut parts out of the middle, and crop, then save the result as a new video. Details below.
 
 ## Setup
 
@@ -23,7 +24,25 @@ npm run dev
 
 On Vercel, add the same two variables under **Project → Settings → Environment Variables**.
 
-The bucket name is set in [`src/lib/config.ts`](src/lib/config.ts). The browser never sees a Supabase key. The server lists the bucket and issues one-time signed upload URLs, and the browser uploads straight to Supabase with them, which avoids Vercel's request-body limit.
+The bucket name is set in [`src/lib/config.ts`](src/lib/config.ts). The browser never sees a Supabase key. The server lists the bucket, deletes single files (`DELETE /api/files` with `{ "path" }`; only an existing file's exact key is accepted, never a folder, prefix or pattern), and issues one-time signed upload URLs. The browser uploads straight to Supabase with them, which avoids Vercel's request-body limit.
+
+## The video editor
+
+The editor is a popover over the page. It loads the whole video once, so scrubbing is instant, and shows it with a filmstrip timeline.
+
+- **Trim**: drag the handles at either end of the timeline.
+- **Cut from the middle**: put the playhead somewhere and press **Split** (or `S`) to cut the timeline into parts. **Remove part** (or `Delete`) cuts out the part under the playhead, and pressing it again restores it. Cuts can be dragged. Playback skips removed parts, so the preview plays like the result will.
+- **Crop**: drag the box or its corners and edges. Aspect presets: Free, Original, 1:1, 9:16, 16:9. Output dimensions are always even.
+- Works with mouse, touch and keyboard (Space plays, arrow keys move a focused handle).
+
+**Save as copy** never touches the original. It renders a new MP4 in the browser and uploads it as `name (edited).mp4`; if that name is taken, the next free one (`name (edited) (1).mp4`…) is used. Editing an edited video works the same way. When the upload is done, the new link is copied and the new row is highlighted, and the app asks whether to keep or delete the original.
+
+How rendering works ([`src/client/edit`](src/client/edit)):
+- **WebCodecs first** (Mediabunny). One conversion covers the span from the first kept moment to the last. Per-frame hooks drop the video frames and audio samples in removed parts and shift everything after a gap back by the removed length, so audio and video are cut at the same instants. Audio is split at the exact sample. The crop is applied by the conversion.
+- **FFmpeg fallback** for videos the browser can't decode or encode: `trim`/`atrim` per kept part, `concat`, then `crop`, encoded as H.264 + AAC.
+- **Quality**: the video is encoded at a generous bitrate for its cropped size (about 8 Mbps for 1080p30, more for high-bitrate sources), at full resolution. If that won't fit in 50 MB, the bitrate is aimed at the 49.9 MB budget and corrected pass by pass, as in compression below.
+
+Public URLs carry a `?v=` version tag. Supabase's CDN keeps serving a deleted object for about a minute, so without it a name reused right after a delete could serve the old file.
 
 ## How compression works
 

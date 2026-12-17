@@ -30,7 +30,7 @@ function loadCoreUrls() {
   return coreUrls;
 }
 
-interface Probe {
+export interface Probe {
   duration: number;
   width: number;
   height: number;
@@ -58,19 +58,30 @@ function parseProbe(log: string): Probe {
   };
 }
 
+export interface FfmpegSession {
+  /** Where the input file is mounted inside FFmpeg's file system. */
+  inputPath: string;
+  probe: Probe;
+  /**
+   * Runs one FFmpeg command, reporting progress from its `time=` log lines
+   * against `duration` (seconds of output). Throws if FFmpeg exits with an error.
+   */
+  run(args: string[], label: string, duration: number): Promise<void>;
+  /** Reads an output file into a Blob and deletes it from FFmpeg's file system. */
+  take(path: string, type: string): Promise<Blob>;
+}
+
 /**
- * The fallback engine: FFmpeg compiled to WebAssembly. Slower than the
- * browser's hardware encoders but reads nearly any container and codec (AVI,
- * WMV, FLV, MPEG-2, ProRes, animated GIF…). Encodes H.264 + AAC in MP4 with
- * average-bitrate rate control, then corrects the bitrate until the file lands just
- * under `target`.
+ * Loads FFmpeg (WebAssembly), mounts `file` and reads its stream layout, then
+ * hands a session to `work`. The instance is torn down afterwards, and
+ * aborting `signal` kills it mid-command.
  */
-export async function compressVideoWithFfmpeg(
+export async function withFfmpeg<T>(
   file: File,
-  target: number,
   onProgress: ProgressCallback,
   signal: AbortSignal,
-): Promise<CompressionResult> {
+  work: (session: FfmpegSession) => Promise<T>,
+): Promise<T> {
   onProgress({ detail: "Loading the video encoder (one-time download)" });
   // Served from public/vendor (see scripts/copy-vendor.mjs): Turbopack can't bundle its worker.
   const vendorUrl = "/vendor/ffmpeg/index.js";
@@ -83,8 +94,13 @@ export async function compressVideoWithFfmpeg(
   signal.addEventListener("abort", kill, { once: true });
 
   let log = "";
+  let progress: { label: string; duration: number } | null = null;
   ffmpeg.on("log", ({ message }) => {
     log += `${message}\n`;
+    const time = progress && message.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+    if (!progress || !time) return;
+    const seconds = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
+    onProgress({ progress: Math.min(1, seconds / progress.duration), detail: progress.label });
   });
 
   try {
@@ -102,6 +118,49 @@ export async function compressVideoWithFfmpeg(
     const probe = parseProbe(log);
     throwIfAborted(signal);
 
+    return await work({
+      inputPath,
+      probe,
+      async run(args, label, duration) {
+        log = "";
+        progress = { label, duration };
+        onProgress({ progress: 0, detail: label });
+        const code = await ffmpeg.exec(args);
+        progress = null;
+        if (code !== 0) {
+          console.error(`FFmpeg exited with ${code}:\n${log.split("\n").slice(-15).join("\n")}`);
+          throw new CompressionError("The video encoder failed on this file");
+        }
+      },
+      async take(path, type) {
+        const data = (await ffmpeg.readFile(path)) as Uint8Array;
+        await ffmpeg.deleteFile(path);
+        return new Blob([data.slice().buffer], { type });
+      },
+    });
+  } catch (error) {
+    throwIfAborted(signal);
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", kill);
+    ffmpeg.terminate();
+  }
+}
+
+/**
+ * The fallback engine: FFmpeg compiled to WebAssembly. Slower than the
+ * browser's hardware encoders but reads nearly any container and codec (AVI,
+ * WMV, FLV, MPEG-2, ProRes, animated GIF…). Encodes H.264 + AAC in MP4 with
+ * average-bitrate rate control, then corrects the bitrate until the file lands just
+ * under `target`.
+ */
+export function compressVideoWithFfmpeg(
+  file: File,
+  target: number,
+  onProgress: ProgressCallback,
+  signal: AbortSignal,
+): Promise<CompressionResult> {
+  return withFfmpeg(file, onProgress, signal, async ({ inputPath, probe, run, take }) => {
     const overhead = 64 * 1024 + 16 * probe.duration * (probe.fps + 47);
     const budget = target - overhead;
     const totalBitrate = (budget * 8) / probe.duration;
@@ -119,35 +178,26 @@ export async function compressVideoWithFfmpeg(
     const search = new BitrateSearch(target, audioBytes + overhead);
     let best: Blob | null = null;
 
-    // Report progress from FFmpeg's "time=" log lines.
-    let label = "";
-    ffmpeg.on("log", ({ message }) => {
-      const time = message.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
-      if (!time) return;
-      const seconds = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
-      onProgress({ progress: Math.min(1, seconds / probe.duration), detail: label });
-    });
-
     for (let pass = 1; pass <= VIDEO_PASSES; pass++) {
       const kbps = Math.max(1, Math.round(videoBitrate / 1000));
-      label = `Re-encoding video at ${dims.width}×${dims.height}, ${(videoBitrate / 1e6).toFixed(2)} Mbps${pass > 1 ? ` (pass ${pass})` : ""}`;
-      log = "";
+      const label = `Re-encoding video at ${dims.width}×${dims.height}, ${(videoBitrate / 1e6).toFixed(2)} Mbps${pass > 1 ? ` (pass ${pass})` : ""}`;
       // Single-pass ABR: x264's two-pass stats file isn't finalized under WebAssembly
       // ("Incomplete MB-tree stats file"), and the size-correcting loop gives the precision.
-      await run(ffmpeg, [
-        "-hide_banner", "-y", "-i", inputPath,
-        "-map", "0:v:0",
-        "-vf", `scale=${dims.width}:${dims.height}:flags=lanczos,format=yuv420p`,
-        "-c:v", "libx264", "-preset", "veryfast",
-        "-b:v", `${kbps}k`, "-maxrate", `${Math.round(kbps * 1.5)}k`, "-bufsize", `${kbps * 2}k`,
-        ...(probe.hasAudio ? ["-map", "0:a:0?", "-c:a", "aac", "-b:a", `${Math.round(audioBitrate / 1000)}k`, "-ac", "2"] : []),
-        "-movflags", "+faststart",
-        "/out.mp4",
-      ], () => log);
+      await run(
+        [
+          "-hide_banner", "-y", "-i", inputPath,
+          "-map", "0:v:0",
+          "-vf", `scale=${dims.width}:${dims.height}:flags=lanczos,format=yuv420p`,
+          ...x264Args(kbps),
+          ...(probe.hasAudio ? ["-map", "0:a:0?", "-c:a", "aac", "-b:a", `${Math.round(audioBitrate / 1000)}k`, "-ac", "2"] : []),
+          "-movflags", "+faststart",
+          "/out.mp4",
+        ],
+        label,
+        probe.duration,
+      );
 
-      const data = (await ffmpeg.readFile("/out.mp4")) as Uint8Array;
-      await ffmpeg.deleteFile("/out.mp4");
-      const blob = new Blob([data.slice().buffer], { type: "video/mp4" });
+      const blob = await take("/out.mp4", "video/mp4");
       if (blob.size <= target && (!best || blob.size > best.size)) best = blob;
       if (search.closeEnough(blob.size)) break;
       const next = search.next(videoBitrate, blob.size);
@@ -157,19 +207,10 @@ export async function compressVideoWithFfmpeg(
 
     if (!best) throw new CompressionError("Could not get the video under 50 MB");
     return { blob: best, extension: "mp4" };
-  } catch (error) {
-    throwIfAborted(signal);
-    throw error;
-  } finally {
-    signal.removeEventListener("abort", kill);
-    ffmpeg.terminate();
-  }
+  });
 }
 
-async function run(ffmpeg: FFmpeg, args: string[], log: () => string) {
-  const code = await ffmpeg.exec(args);
-  if (code !== 0) {
-    console.error(`FFmpeg exited with ${code}:\n${log().split("\n").slice(-15).join("\n")}`);
-    throw new CompressionError("The video encoder failed on this file");
-  }
+/** libx264 at an average bitrate, with a peak cap so the size correction converges. */
+export function x264Args(kbps: number): string[] {
+  return ["-c:v", "libx264", "-preset", "veryfast", "-b:v", `${kbps}k`, "-maxrate", `${Math.round(kbps * 1.5)}k`, "-bufsize", `${kbps * 2}k`];
 }

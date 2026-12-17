@@ -167,7 +167,7 @@ export async function compressVideoWithWebCodecs(
 }
 
 /** Picks the codec and the largest resolution that still gets enough bits per pixel at this bitrate. */
-async function chooseEncoding(
+export async function chooseEncoding(
   mb: typeof import("mediabunny"),
   sourceCodec: VideoCodec | null,
   width: number,

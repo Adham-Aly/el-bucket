@@ -123,3 +123,9 @@ dialog[open]::backdrop {
     animation: none;
   }
 }
+
+/* Video editor: a part of the timeline that is cut out. */
+.removed-hatch {
+  background-color: rgb(0 0 0 / 0.6);
+  background-image: repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.16) 0 2px, transparent 2px 9px);
+}

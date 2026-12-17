@@ -40,7 +40,7 @@ export function MediaViewer({ file, onClose, onCopy }: MediaViewerProps) {
       onCancel={onClose}
       // A click that lands on the <dialog> itself (not its content) is a click on the backdrop.
       onClick={(event) => event.target === event.currentTarget && onClose()}
-      className="m-auto max-h-none max-w-none bg-transparent p-0 text-foreground backdrop:bg-black/75 backdrop:backdrop-blur-sm open:flex"
+      className="m-auto max-h-none max-w-none overflow-visible bg-transparent p-0 text-foreground backdrop:bg-black/75 backdrop:backdrop-blur-sm open:flex"
       aria-label={file ? `Preview of ${file.name}` : "Preview"}
     >
       {file && <ViewerCard key={file.path} file={file} onClose={onClose} onCopy={onCopy} />}

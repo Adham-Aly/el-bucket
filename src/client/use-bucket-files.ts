@@ -30,10 +30,21 @@ export function useBucketFiles() {
     }
   }, []);
 
+  /** Drops a file from the list right away, ahead of the next refresh. */
+  const removeLocal = useCallback((path: string) => {
+    setState((s) => (s.tree ? { ...s, tree: withoutFile(s.tree, path) } : s));
+  }, []);
+
   useEffect(() => {
     void refresh();
     return () => request.current?.abort();
   }, [refresh]);
 
-  return { ...state, refresh };
+  return { ...state, refresh, removeLocal };
+}
+
+function withoutFile(nodes: TreeNode[], path: string): TreeNode[] {
+  return nodes
+    .filter((node) => node.type === "folder" || node.path !== path)
+    .map((node) => (node.type === "folder" ? { ...node, children: withoutFile(node.children, path) } : node));
 }

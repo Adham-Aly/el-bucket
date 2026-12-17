@@ -66,7 +66,8 @@ async function compress(file: File, classified: ClassifiedFile, onProgress: Prog
       const { compressVideoWithWebCodecs } = await import("./video-webcodecs");
       return await compressVideoWithWebCodecs(file, TARGET_BYTES, onProgress, signal);
     } catch (error) {
-      if (isAbortError(error) || error instanceof CompressionError) throw error;
+      // A canceled Mediabunny conversion throws its own error type, so check the signal too.
+      if (signal.aborted || isAbortError(error) || error instanceof CompressionError) throw error;
       // The browser couldn't read or encode it natively; FFmpeg handles nearly everything.
       console.info("Falling back to FFmpeg:", error);
     }

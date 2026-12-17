@@ -4,15 +4,18 @@ import { ChevronDown, Files } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { copyText, markdownLink } from "@/client/clipboard";
+import { deleteFromBucket } from "@/client/delete";
 import { useBucketFiles } from "@/client/use-bucket-files";
 import { useUploadQueue, type UploadedEvent } from "@/client/use-upload-queue";
 import type { FileNode } from "@/lib/tree";
 
 import { DropZone } from "./drop-zone";
 import { countFiles, FileTree } from "./file-tree";
+import { KeepOriginalPrompt, type ExportedEdit } from "./keep-original-prompt";
 import { MediaViewer } from "./media-viewer";
 import { Toast, type ToastState } from "./toast";
 import { UploadQueue } from "./upload-queue";
+import { VideoEditor, type SavedEdit } from "./video-editor/video-editor";
 
 let toastId = 0;
 
@@ -21,6 +24,8 @@ export function AppShell() {
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const [filesOpen, setFilesOpen] = useState(false);
   const [viewing, setViewing] = useState<FileNode | null>(null);
+  const [editing, setEditing] = useState<FileNode | null>(null);
+  const [exported, setExported] = useState<ExportedEdit | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** Links that finished uploading while the page couldn't write to the clipboard. */
@@ -75,6 +80,35 @@ export function AppShell() {
     [refresh, copyLinks],
   );
   const queue = useUploadQueue(onUploaded);
+
+  const { removeLocal } = files;
+  const deleteFile = useCallback(
+    async (file: { path: string; name: string }) => {
+      removeLocal(file.path);
+      setViewing((current) => (current?.path === file.path ? null : current));
+      setEditing((current) => (current?.path === file.path ? null : current));
+      try {
+        await deleteFromBucket(file.path);
+        setToast({ id: ++toastId, kind: "deleted", message: `Deleted ${file.name}` });
+      } catch (error) {
+        console.error(`Deleting ${file.path} failed`, error);
+        setToast({ id: ++toastId, kind: "error", message: `Couldn’t delete ${file.name}` });
+      }
+      void refresh();
+    },
+    [removeLocal, refresh],
+  );
+
+  const onEditSaved = useCallback(
+    ({ original, stored }: SavedEdit) => {
+      setEditing(null);
+      setFresh((previous) => new Set(previous).add(stored.path));
+      void copyLinks([stored.publicUrl], true);
+      void refresh();
+      setExported({ original: { path: original.path, name: original.name }, savedName: stored.path.split("/").pop()! });
+    },
+    [copyLinks, refresh],
+  );
   const count = files.tree ? countFiles(files.tree).count : null;
 
   useEffect(() => {
@@ -93,6 +127,8 @@ export function AppShell() {
       onRefresh={refresh}
       onView={setViewing}
       onCopy={copyFileLink}
+      onEdit={setEditing}
+      onDelete={deleteFile}
     />
   );
 
@@ -144,12 +180,21 @@ export function AppShell() {
             onCopy={(url) => copyLinks([url], false)}
           />
         </main>
-        <aside className="hidden w-80 shrink-0 border-l border-border bg-surface md:block lg:w-96" aria-label="Files in the bucket">
+        <aside className="hidden w-[22rem] shrink-0 border-l border-border bg-surface md:block lg:w-[26rem]" aria-label="Files in the bucket">
           {tree}
         </aside>
       </div>
 
       <MediaViewer file={viewing} onClose={() => setViewing(null)} onCopy={copyFileLink} />
+      <VideoEditor file={editing} onClose={() => setEditing(null)} onSaved={onEditSaved} />
+      <KeepOriginalPrompt
+        exported={exported}
+        onKeep={() => setExported(null)}
+        onDelete={() => {
+          if (exported) void deleteFile(exported.original);
+          setExported(null);
+        }}
+      />
       <Toast toast={toast} onClose={closeToast} />
     </div>
   );

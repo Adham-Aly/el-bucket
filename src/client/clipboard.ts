@@ -4,8 +4,13 @@
  */
 export const BLANK_LINK_TEXT = "⠀";
 
+/**
+ * `[⠀](url)`. Parentheses in the URL (`clip (1).mp4`, `clip (edited).mp4`) are
+ * percent-encoded: same object, but no markdown parser can mistake one for the
+ * end of the link.
+ */
 export function markdownLink(url: string): string {
-  return `[${BLANK_LINK_TEXT}](${url})`;
+  return `[${BLANK_LINK_TEXT}](${url.replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
 }
 
 /** Copies text; resolves false when the browser refuses (e.g. the window isn't focused). */

@@ -1,6 +1,21 @@
 "use client";
 
-import { ArrowDownAZ, Check, ChevronRight, Clock, Copy, Eye, File as FileIcon, Film, Folder, FolderOpen, ImageIcon, RefreshCw } from "lucide-react";
+import {
+  ArrowDownAZ,
+  Check,
+  ChevronRight,
+  Clock,
+  Copy,
+  Eye,
+  File as FileIcon,
+  Film,
+  Folder,
+  FolderOpen,
+  ImageIcon,
+  RefreshCw,
+  Scissors,
+  Trash2,
+} from "lucide-react";
 import { createContext, use, useEffect, useMemo, useState } from "react";
 
 import { formatBytes, formatRelativeTime } from "@/lib/format";
@@ -14,6 +29,8 @@ interface RowActions {
   gutter: boolean;
   onView: (file: FileNode) => void;
   onCopy: (file: FileNode) => Promise<boolean>;
+  onEdit: (file: FileNode) => void;
+  onDelete: (file: FileNode) => void;
 }
 
 const RowActionsContext = createContext<RowActions | null>(null);
@@ -28,6 +45,8 @@ interface FileTreeProps {
   onRefresh: () => void;
   onView: (file: FileNode) => void;
   onCopy: (file: FileNode) => Promise<boolean>;
+  onEdit: (file: FileNode) => void;
+  onDelete: (file: FileNode) => void;
 }
 
 export function countFiles(nodes: TreeNode[]): { count: number; bytes: number } {
@@ -61,12 +80,15 @@ function sortNodes(nodes: TreeNode[], order: SortOrder): TreeNode[] {
     .map((node) => (node.type === "folder" ? { ...node, children: sortNodes(node.children, order) } : node));
 }
 
-export function FileTree({ tree, loading, error, fresh, onRefresh, onView, onCopy }: FileTreeProps) {
+export function FileTree({ tree, loading, error, fresh, onRefresh, onView, onCopy, onEdit, onDelete }: FileTreeProps) {
   const [order, setOrder] = useState<SortOrder>("recent");
   const sorted = useMemo(() => (tree ? sortNodes(tree, order) : null), [tree, order]);
   const totals = useMemo(() => countFiles(tree ?? []), [tree]);
   const gutter = useMemo(() => (tree ?? []).some((node) => node.type === "folder"), [tree]);
-  const actions = useMemo(() => ({ fresh, gutter, onView, onCopy }), [fresh, gutter, onView, onCopy]);
+  const actions = useMemo(
+    () => ({ fresh, gutter, onView, onCopy, onEdit, onDelete }),
+    [fresh, gutter, onView, onCopy, onEdit, onDelete],
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -169,7 +191,7 @@ function TreeItem({ node, depth }: { node: TreeNode; depth: number }) {
 }
 
 function FileRow({ node, indent }: { node: FileNode; indent: React.CSSProperties }) {
-  const { fresh, gutter, onView, onCopy } = use(RowActionsContext)!;
+  const { fresh, gutter, onView, onCopy, onEdit, onDelete } = use(RowActionsContext)!;
   const [copied, setCopied] = useState(false);
   const kind = fileKind(node);
   const Icon = kind === "video" ? Film : kind === "image" ? ImageIcon : FileIcon;
@@ -209,24 +231,51 @@ function FileRow({ node, indent }: { node: FileNode; indent: React.CSSProperties
           </span>
         </span>
       </button>
-      <RowButton label={copied ? "Link copied" : "Copy link"} onClick={async () => setCopied(await onCopy(node))}>
-        {copied ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
-      </RowButton>
-      <RowButton label="View" onClick={() => onView(node)}>
-        <Eye className="size-4" />
-      </RowButton>
+      {/* Copy · View · Edit · Delete. Images keep an empty Edit slot so every row's buttons line up. */}
+      <div className="flex shrink-0 items-center">
+        <RowButton label={copied ? "Link copied" : "Copy link"} onClick={async () => setCopied(await onCopy(node))}>
+          {copied ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
+        </RowButton>
+        <RowButton label="View" onClick={() => onView(node)}>
+          <Eye className="size-4" />
+        </RowButton>
+        {kind === "video" ? (
+          <RowButton label="Edit" onClick={() => onEdit(node)}>
+            <Scissors className="size-4" />
+          </RowButton>
+        ) : (
+          <span className="size-8 shrink-0" aria-hidden />
+        )}
+        <RowButton label="Delete" tone="danger" onClick={() => onDelete(node)}>
+          <Trash2 className="size-4" />
+        </RowButton>
+      </div>
     </div>
   );
 }
 
-function RowButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+function RowButton({
+  label,
+  onClick,
+  tone = "default",
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  tone?: "default" | "danger";
+  children: React.ReactNode;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-label={label}
       title={label}
-      className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors outline-none hover:bg-border/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
+      className={`flex size-8 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 ${
+        tone === "danger"
+          ? "text-danger hover:bg-danger/10 focus-visible:ring-danger/40"
+          : "text-muted hover:bg-border/60 hover:text-foreground focus-visible:ring-accent/40"
+      }`}
     >
       {children}
     </button>
